@@ -12,42 +12,68 @@
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body {
-    display: flex; flex-direction: column; gap: 16px;
-    padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
+    display: flex; flex-direction: column; gap: 14px;
+    padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
     background: #14171c; color: #f3f1ec;
     font-family: system-ui, -apple-system, sans-serif;
   }
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 76px; gap: 14px; }
+  .buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 1fr 1fr 76px; gap: 14px; }
   button {
     border: 2px solid #363c46; border-radius: 20px;
     background: #20252d; color: inherit; font: inherit; cursor: pointer;
     touch-action: manipulation; -webkit-tap-highlight-color: transparent;
   }
   button:active { transform: scale(.98); }
-  button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
-  .input { flex: 1; font-size: 44px; font-weight: 650; }
-  .input[aria-pressed="true"] { background: #e9a23b; border-color: #e9a23b; color: #14171c; }
-  .row { display: flex; gap: 16px; }
-  .power { flex: 1; min-height: 72px; font-size: 20px; }
+  :focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  .source { font-size: clamp(24px, 7.4vw, 44px); font-weight: 650; line-height: 1.1; }
+  .source[aria-pressed="true"] { background: #e9a23b; border-color: #e9a23b; color: #14171c; }
+  .power { font-size: 20px; }
+  #volume {
+    position: relative; overflow: hidden; border: 2px solid #363c46; border-radius: 20px;
+    background: #20252d; cursor: ns-resize; touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  #fill { position: absolute; inset: auto 0 0; background: #57606e; border-top: 5px solid #f3f1ec; }
+  #volume span { position: absolute; left: 0; right: 0; text-align: center; pointer-events: none; }
+  #level { top: 14px; font-size: 24px; font-weight: 650; }
+  #vlabel { bottom: 14px; font-size: 15px; }
   #status { min-height: 48px; margin: 0; text-align: center; font-size: 16px; line-height: 1.5; color: #b9bec8; }
   #status a { color: #f0b65f; }
 </style>
 </head>
 <body>
-  <button class="input" id="a1" aria-pressed="false">Vinyl</button>
-  <button class="input" id="coax1" aria-pressed="false">CD</button>
-  <div class="row">
-    <button class="power" id="wake">Wake</button>
-    <button class="power" id="sleep">Sleep</button>
-  </div>
-  <p id="status" role="status">Choose an input</p>
+  <main>
+    <div class="buttons">
+      <button class="source" id="vinyl" aria-pressed="false">Vinyl</button>
+      <button class="source" id="cd" aria-pressed="false">CD</button>
+      <button class="source" id="triplej" aria-pressed="false">Triple J</button>
+      <button class="source" id="doublej" aria-pressed="false">Double J</button>
+      <button class="power" id="wake">Wake</button>
+      <button class="power" id="sleep">Sleep</button>
+    </div>
+    <div id="volume" role="slider" tabindex="0" aria-label="Volume" aria-orientation="vertical">
+      <div id="fill"></div><span id="level"></span><span id="vlabel">Vol</span>
+    </div>
+  </main>
+  <p id="status" role="status">Choose a source</p>
 
 <script>
 // If the Encore's address on the network ever changes, update HOST.
 const HOST = 'http://192.168.1.136:9000';
 const PLAYER = '00:15:fe:00:01:7b';
+const MAX_VOLUME = 60;      // the slider can't go above this (the Encore's own range is 0-100)
+const DEFAULT_VOLUME = 42;  // shown until the slider is first used on this phone
 
-const statusEl = document.getElementById('status');
-const inputs = [...document.querySelectorAll('.input')];
+const SOURCES = {
+  vinyl:   ['setdigitalinput', 'a1'],
+  cd:      ['setdigitalinput', 'coax1'],
+  triplej: ['playlist', 'play', 'http://abc.streamguys1.com/live/triplejnsw/icecast.audio', 'Triple J'],
+  doublej: ['playlist', 'play', 'http://abc.streamguys1.com/live/doublejnsw/icecast.audio', 'Double J']
+};
+
+const $ = id => document.getElementById(id);
+const statusEl = $('status');
+const buttons = [...document.querySelectorAll('.source')];
 
 // The same command as a plain link, for browsers that block background requests.
 function directLink(cmd) {
@@ -78,13 +104,62 @@ async function send(cmd, label) {
   }
 }
 
-inputs.forEach(b => b.addEventListener('click', async () => {
-  if (await send(['setdigitalinput', b.id], b.textContent)) {
-    inputs.forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+buttons.forEach(b => b.addEventListener('click', async () => {
+  if (await send(SOURCES[b.id], b.textContent)) {
+    buttons.forEach(x => x.setAttribute('aria-pressed', String(x === b)));
   }
 }));
-document.getElementById('wake').addEventListener('click', () => send(['power', '1'], 'Wake'));
-document.getElementById('sleep').addEventListener('click', () => send(['power', '0'], 'Sleep'));
+$('wake').addEventListener('click', () => send(['power', '1'], 'Wake'));
+$('sleep').addEventListener('click', () => send(['power', '0'], 'Sleep'));
+
+// Volume. Moves by how far you drag, so a stray tap can't make it jump.
+const vol = $('volume');
+const clamp = v => Math.min(MAX_VOLUME, Math.max(0, Math.round(v)));
+let level = DEFAULT_VOLUME;
+try { const s = localStorage.getItem('volume'); if (s !== null && isFinite(s)) level = clamp(+s); } catch (e) {}
+
+function draw() {
+  $('fill').style.height = level / MAX_VOLUME * 100 + '%';
+  $('level').textContent = level;
+  vol.setAttribute('aria-valuemin', 0);
+  vol.setAttribute('aria-valuemax', MAX_VOLUME);
+  vol.setAttribute('aria-valuenow', level);
+}
+
+// One request at a time, always finishing on the latest level.
+let busy = false, sent = null;
+async function pushVolume() {
+  if (busy) return;
+  busy = true;
+  while (sent !== level) {
+    const v = level;
+    if (!await send(['mixer', 'volume', String(v)], `Volume ${v}`)) break;
+    sent = v;
+    await new Promise(r => setTimeout(r, 80));
+  }
+  sent = null;
+  busy = false;
+}
+function setLevel(v) {
+  v = clamp(v);
+  if (v === level) return;
+  level = v;
+  draw();
+  try { localStorage.setItem('volume', level); } catch (e) {}
+  pushVolume();
+}
+
+let drag = null;
+vol.addEventListener('pointerdown', e => { vol.setPointerCapture(e.pointerId); drag = { y: e.clientY, from: level }; });
+vol.addEventListener('pointermove', e => {
+  if (drag) setLevel(drag.from + (drag.y - e.clientY) / vol.clientHeight * MAX_VOLUME);
+});
+['pointerup', 'pointercancel'].forEach(t => vol.addEventListener(t, () => { drag = null; }));
+vol.addEventListener('keydown', e => {
+  const step = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 5, PageDown: -5 }[e.key];
+  if (step) { e.preventDefault(); setLevel(level + step); }
+});
+draw();
 </script>
 </body>
 </html>
