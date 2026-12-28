@@ -17,6 +17,10 @@
     background: #14171c; color: #f3f1ec;
     font-family: system-ui, -apple-system, sans-serif;
   }
+  #profile { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border: 2px solid #363c46; border-radius: 18px; background: #20252d; }
+  #profile button { min-height: 48px; border: 0; border-radius: 12px; background: none; font-size: 17px; color: #b9bec8; }
+  #profile button[aria-pressed="true"] { background: #f3f1ec; color: #14171c; font-weight: 650; }
+  button:disabled { opacity: .5; }
   main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 76px; gap: 14px; }
   .buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 1fr 1fr 76px; gap: 14px; }
   button {
@@ -42,6 +46,10 @@
 </style>
 </head>
 <body>
+  <div id="profile" role="group" aria-label="Settings profile">
+    <button id="mine" aria-pressed="false">My settings</button>
+    <button id="house" aria-pressed="true">House</button>
+  </div>
   <main>
     <div class="buttons">
       <button class="source" id="vinyl" aria-pressed="false">Vinyl</button>
@@ -64,6 +72,11 @@ const PLAYER = '00:15:fe:00:01:7b';
 const MAX_VOLUME = 60;      // the slider can't go above this (the Encore's own range is 0-100)
 const DEFAULT_VOLUME = 42;  // shown until the slider is first used on this phone
 
+const MY_RADIO_GAIN = '10'; // dB added to radio stations in My settings
+
+// The Encore exactly as it was found.
+const HOUSE = { gainMode: '0', radioGain: '-5', volume: 42, source: 'vinyl' };
+
 const SOURCES = {
   vinyl:   ['setdigitalinput', 'a1'],
   cd:      ['setdigitalinput', 'coax1'],
@@ -75,14 +88,15 @@ const $ = id => document.getElementById(id);
 const statusEl = $('status');
 const buttons = [...document.querySelectorAll('.source')];
 
+const press = (group, on) => group.forEach(x => x.setAttribute('aria-pressed', String(x === on)));
+
 // The same command as a plain link, for browsers that block background requests.
 function directLink(cmd) {
   const q = cmd.map((c, i) => `p${i}=${encodeURIComponent(c)}`).join('&');
   return `${HOST}/status.html?${q}&player=${encodeURIComponent(PLAYER)}`;
 }
 
-async function send(cmd, label) {
-  statusEl.textContent = `Sending ${label}…`;
+async function post(cmd) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 15000);
   try {
@@ -91,6 +105,15 @@ async function send(cmd, label) {
       method: 'POST', mode: 'no-cors', signal: ctl.signal,
       body: JSON.stringify({ id: 1, method: 'slim.request', params: [PLAYER, cmd] })
     });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function send(cmd, label) {
+  statusEl.textContent = `Sending ${label}…`;
+  try {
+    await post(cmd);
     statusEl.textContent = `${label} sent`;
     return true;
   } catch (e) {
@@ -99,15 +122,11 @@ async function send(cmd, label) {
     a.textContent = `Send ${label} directly`;
     statusEl.replaceChildren("Couldn't reach the Encore. Check you're on the house WiFi, or: ", a);
     return false;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
 buttons.forEach(b => b.addEventListener('click', async () => {
-  if (await send(SOURCES[b.id], b.textContent)) {
-    buttons.forEach(x => x.setAttribute('aria-pressed', String(x === b)));
-  }
+  if (await send(SOURCES[b.id], b.textContent)) press(buttons, b);
 }));
 $('wake').addEventListener('click', () => send(['power', '1'], 'Wake'));
 $('sleep').addEventListener('click', () => send(['power', '0'], 'Sleep'));
@@ -116,7 +135,10 @@ $('sleep').addEventListener('click', () => send(['power', '0'], 'Sleep'));
 const vol = $('volume');
 const clamp = v => Math.min(MAX_VOLUME, Math.max(0, Math.round(v)));
 let level = DEFAULT_VOLUME;
-try { const s = localStorage.getItem('volume'); if (s !== null && isFinite(s)) level = clamp(+s); } catch (e) {}
+const load = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const save = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+const savedLevel = k => { const s = load(k); return s !== null && isFinite(s) ? clamp(+s) : null; };
+level = savedLevel('volume') ?? level;
 
 function draw() {
   $('fill').style.height = level / MAX_VOLUME * 100 + '%';
@@ -127,9 +149,9 @@ function draw() {
 }
 
 // One request at a time, always finishing on the latest level.
-let busy = false, sent = null;
+let busy = false, sent = null, switching = false;
 async function pushVolume() {
-  if (busy) return;
+  if (busy || switching) return;
   busy = true;
   while (sent !== level) {
     const v = level;
@@ -142,10 +164,10 @@ async function pushVolume() {
 }
 function setLevel(v) {
   v = clamp(v);
-  if (v === level) return;
+  if (v === level || switching) return;
   level = v;
   draw();
-  try { localStorage.setItem('volume', level); } catch (e) {}
+  save('volume', level);
   pushVolume();
 }
 
@@ -160,6 +182,68 @@ vol.addEventListener('keydown', e => {
   if (step) { e.preventDefault(); setLevel(level + step); }
 });
 draw();
+
+// Profiles. House puts back everything My settings changes.
+const profiles = [$('mine'), $('house')];
+press(profiles, $(load('profile') === 'mine' ? 'mine' : 'house'));
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+async function switchTo(name, steps) {
+  if (switching) return;
+  switching = true;
+  const all = [...document.querySelectorAll('button')];
+  all.forEach(b => { b.disabled = true; });
+  statusEl.textContent = `Switching to ${name}…`;
+  try {
+    for (const s of steps) await (typeof s === 'number' ? wait(s) : post(s));
+    return true;
+  } catch (e) {
+    statusEl.textContent = `Couldn't finish switching to ${name}. Check you're on the house WiFi and tap it again.`;
+    return false;
+  } finally {
+    all.forEach(b => { b.disabled = false; });
+    switching = false;
+  }
+}
+function finish(id, newLevel, message) {
+  level = newLevel;
+  save('volume', level);
+  save('profile', id);
+  draw();
+  press(profiles, $(id));
+  statusEl.textContent = message;
+}
+
+$('mine').addEventListener('click', async () => {
+  const wasMine = load('profile') === 'mine';
+  const target = wasMine ? level : savedLevel('mineVolume') ?? level;
+  const steps = [
+    ['playerpref', 'remoteReplayGain', MY_RADIO_GAIN],
+    ['playerpref', 'replayGainMode', '1'],
+    ['mixer', 'volume', String(target)]
+  ];
+  // The gain applies when a station starts, so restart one that's already on.
+  const on = buttons.find(b => b.getAttribute('aria-pressed') === 'true');
+  if (on && SOURCES[on.id][0] === 'playlist') steps.push(SOURCES[on.id]);
+  if (await switchTo('My settings', steps)) finish('mine', target, 'My settings on');
+});
+
+$('house').addEventListener('click', async () => {
+  if (load('profile') === 'mine') save('mineVolume', level);
+  // Silent throughout: volume goes to 0 first and is only restored once it's asleep.
+  const steps = [
+    ['mixer', 'volume', '0'],
+    ['playerpref', 'replayGainMode', HOUSE.gainMode],
+    ['playerpref', 'remoteReplayGain', HOUSE.radioGain],
+    SOURCES[HOUSE.source], 1500,
+    ['power', '0'], 800,
+    ['mixer', 'volume', String(HOUSE.volume)]
+  ];
+  if (await switchTo('House', steps)) {
+    finish('house', HOUSE.volume, 'Back to house settings, and asleep');
+    press(buttons, $(HOUSE.source));
+  }
+});
 </script>
 </body>
 </html>
