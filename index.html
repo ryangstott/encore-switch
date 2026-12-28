@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Encore">
+<meta name="theme-color" content="#14171c">
+<title>Encore</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; flex-direction: column; gap: 16px;
+    padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
+    background: #14171c; color: #f3f1ec;
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+  button {
+    border: 2px solid #363c46; border-radius: 20px;
+    background: #20252d; color: inherit; font: inherit; cursor: pointer;
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  }
+  button:active { transform: scale(.98); }
+  button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  .input { flex: 1; font-size: 44px; font-weight: 650; }
+  .input[aria-pressed="true"] { background: #e9a23b; border-color: #e9a23b; color: #14171c; }
+  #power { min-height: 64px; font-size: 19px; }
+  #status { min-height: 48px; margin: 0; text-align: center; font-size: 16px; line-height: 1.5; color: #b9bec8; }
+  #status a { color: #f0b65f; }
+</style>
+</head>
+<body>
+  <button class="input" id="a1" aria-pressed="false">Vinyl</button>
+  <button class="input" id="coax1" aria-pressed="false">CD</button>
+  <button id="power">Power on</button>
+  <p id="status" role="status">Choose an input</p>
+
+<script>
+// If the Encore's address on the network ever changes, update HOST.
+const HOST = 'http://192.168.1.136:9000';
+const PLAYER = '00:15:fe:00:01:7b';
+
+const statusEl = document.getElementById('status');
+const inputs = [...document.querySelectorAll('.input')];
+
+// The same command as a plain link, for browsers that block background requests.
+function directLink(cmd) {
+  const q = cmd.map((c, i) => `p${i}=${encodeURIComponent(c)}`).join('&');
+  return `${HOST}/status.html?${q}&player=${encodeURIComponent(PLAYER)}`;
+}
+
+async function send(cmd, label) {
+  statusEl.textContent = `Sending ${label}…`;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15000);
+  try {
+    // no-cors: the Encore acts on the command, but the page can't read its reply.
+    await fetch(HOST + '/jsonrpc.js', {
+      method: 'POST', mode: 'no-cors', signal: ctl.signal,
+      body: JSON.stringify({ id: 1, method: 'slim.request', params: [PLAYER, cmd] })
+    });
+    statusEl.textContent = `${label} sent`;
+    return true;
+  } catch (e) {
+    const a = document.createElement('a');
+    a.href = directLink(cmd);
+    a.textContent = `Send ${label} directly`;
+    statusEl.replaceChildren("Couldn't reach the Encore. Check you're on the house WiFi, or: ", a);
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+inputs.forEach(b => b.addEventListener('click', async () => {
+  if (await send(['setdigitalinput', b.id], b.textContent)) {
+    inputs.forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  }
+}));
+document.getElementById('power').addEventListener('click', () => send(['power', '1'], 'Power on'));
+</script>
+</body>
+</html>
