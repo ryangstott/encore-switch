@@ -26,7 +26,8 @@
   button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
   .input { flex: 1; font-size: 44px; font-weight: 650; }
   .input[aria-pressed="true"] { background: #e9a23b; border-color: #e9a23b; color: #14171c; }
-  #power { min-height: 64px; font-size: 19px; }
+  .row { display: flex; gap: 16px; }
+  .power { flex: 1; min-height: 72px; font-size: 20px; }
   #status { min-height: 48px; margin: 0; text-align: center; font-size: 16px; line-height: 1.5; color: #b9bec8; }
   #status a { color: #f0b65f; }
 </style>
@@ -34,7 +35,10 @@
 <body>
   <button class="input" id="a1" aria-pressed="false">Vinyl</button>
   <button class="input" id="coax1" aria-pressed="false">CD</button>
-  <button id="power">Power on</button>
+  <div class="row">
+    <button class="power" id="wake">Wake</button>
+    <button class="power" id="sleep">Sleep</button>
+  </div>
   <p id="status" role="status">Choose an input</p>
 
 <script>
@@ -79,7 +83,8 @@ inputs.forEach(b => b.addEventListener('click', async () => {
     inputs.forEach(x => x.setAttribute('aria-pressed', String(x === b)));
   }
 }));
-document.getElementById('power').addEventListener('click', () => send(['power', '1'], 'Power on'));
+document.getElementById('wake').addEventListener('click', () => send(['power', '1'], 'Wake'));
+document.getElementById('sleep').addEventListener('click', () => send(['power', '0'], 'Sleep'));
 </script>
 </body>
 </html>
